@@ -10,7 +10,7 @@ repos:
   meta-qcom:
     url: https://github.com/EmbeddedAndroid/meta-qcom.git
     branch: eliza/repro
-    commit: c8fbc84055407fa14f7f55c4e7223bcadffa7e56
+    commit: 9cc3a34effb497ef88ae71d40b6ffc350f134a98
 
 overrides:
   repos:
