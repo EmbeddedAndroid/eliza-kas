@@ -20,6 +20,11 @@ recipes of the pinned meta-qcom).
 | git.yoctoproject.org/meta-virtualization | 89b00d096a432000766729cd721ae647af500112 |
 | this repository | meta-eliza-lab (fingerprint, diagnostics, test configuration) |
 
+## meta-eliza-lab changes to the distribution
+- valgrind: decodes RETAA/RETAB and the FEAT_LRCPC2 STLUR/LDAPUR forms
+  (bug 519254). Without them every program dies with SIGILL in ld.so
+  under valgrind on the armv8-6a tune.
+
 ## meta-qcom eliza/repro
 qualcomm-linux/meta-qcom master 3fee3ada3c49 plus, in order: the
 eliza-evk-emmc machine (meta-qcom PR 3382), the audioreach v1.0.5
