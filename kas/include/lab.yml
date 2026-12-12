@@ -30,5 +30,5 @@ local_conf_header:
     LICENSE_FLAGS_ACCEPTED:append = " commercial"
     IMAGE_INSTALL:append = " alsa-utils lame tinycompress bash clinfo coreutils ffmpeg gstreamer1.0-libav i2c-tools kvmtool socat stress-ng unzip util-linux"
     IMAGE_INSTALL:append = " kernel-module-kunit kernel-module-dmabuf-kunit"
-    IMAGE_INSTALL:append = " vulkan-samples"
+    IMAGE_INSTALL:append = " vulkan-samples vulkan-sascha-samples"
     IMAGE_ROOTFS_EXTRA_SPACE = "4194304"
