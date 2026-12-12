@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Date: Tue, 8 Dec 2026 18:42:49 +0000
+Subject: [PATCH 3/7] media: iris: do not wait for the interrupt thread with
+ core->lock held
+
+iris_core_deinit() takes core->lock and calls iris_vpu_power_off(), which
+ends in disable_irq(). The threaded handler, iris_hfi_isr_handler(), takes
+core->lock as well, so if an interrupt is being handled at that moment
+disable_irq() waits for the thread and the thread waits for the lock.
+
+Seen on a Surface Pro 11 (X1E80100) unloading the module after a session
+had been left in the error state, with the firmware still raising session
+errors:
+
+  rmmod:        __synchronize_irq <- disable_irq <- iris_vpu_power_off <-
+                iris_core_deinit <- iris_remove
+  irq/236-iris: iris_hfi_isr_handler (mutex_lock)
+
+rmmod never returns and, as core->lock stays held, every later open of the
+video devices blocks in an uninterruptible sleep.
+
+Wait for the handler before taking the lock.
+
+With this change the same sequence (session left in error, then rmmod)
+unloads the module three times out of three.
+
+The problem was found, and this change written, with the help of an AI
+coding assistant (Claude); the submitter reviewed and tested it.
+
+Fixes: b9c2215bdedc ("media: qcom: iris: use disable_irq() during power-off")
+Cc: stable@vger.kernel.org # 7.3
+Signed-off-by: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Upstream-Status: Submitted [https://lore.kernel.org/all/20261208184253.3579777-1-ramonjesusmiranda@gmail.com/]
+---
+ drivers/media/platform/qcom/iris/iris_core.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index e239ca2..d0ca251 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -16,6 +16,13 @@ void iris_core_deinit(struct iris_core *core)
+ 
+ 	ret = pm_runtime_resume_and_get(core->dev);
+ 
++	/*
++	 * The threaded interrupt handler takes core->lock. Let it finish before
++	 * the lock is taken: iris_vpu_power_off() waits for it in disable_irq()
++	 * and would wait forever with the lock held.
++	 */
++	disable_irq(core->irq);
++
+ 	mutex_lock(&core->lock);
+ 	if (core->state != IRIS_CORE_DEINIT) {
+ 		iris_fw_unload(core);
+@@ -28,6 +35,8 @@ void iris_core_deinit(struct iris_core *core)
+ 	}
+ 	mutex_unlock(&core->lock);
+ 
++	enable_irq(core->irq);
++
+ 	if (!ret)
+ 		pm_runtime_put_sync(core->dev);
+ }

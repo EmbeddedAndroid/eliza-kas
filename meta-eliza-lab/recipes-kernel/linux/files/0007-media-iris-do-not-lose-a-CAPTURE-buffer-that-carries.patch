@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Date: Tue, 8 Dec 2026 18:42:53 +0000
+Subject: [PATCH 7/7] media: iris: do not lose a CAPTURE buffer that carries a
+ stale LAST flag
+
+iris_hfi_gen2_handle_output_buffer() returns early when the firmware
+marks a buffer with HFI_BUF_FW_FLAG_LAST or HFI_BUF_FW_FLAG_PSC_LAST and
+the instance is not in the matching drain or source change state. That
+happens when the sequence was aborted by restarting OUTPUT, or when a
+second flag arrives. The buffer is then never marked as dequeued, and
+userspace never gets it back.
+
+Drop the flag that does not match the state and return the buffer
+normally. A buffer left empty this way is flagged with
+V4L2_BUF_FLAG_ERROR, like other empty buffers. Keep the flag when the
+same LAST was already announced by a session info packet.
+
+The session info packets HFI_INFO_HFI_FLAG_DRAIN_LAST and
+HFI_INFO_HFI_FLAG_PSC_LAST have the same problem: a stale one makes
+iris_hfi_gen2_handle_session_info() return -EINVAL, and the instance is
+moved to IRIS_INST_ERROR. Log it and ignore it instead.
+
+The problem was found, and this change written, with the help of an AI
+coding assistant (Claude); the submitter reviewed and tested it.
+
+Fixes: 84e17adae3e3 ("media: iris: add support for dynamic resolution change")
+Fixes: d09100763bed ("media: iris: add support for drain sequence")
+Cc: stable@vger.kernel.org # 6.17
+Signed-off-by: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Upstream-Status: Submitted [https://lore.kernel.org/all/20261208184253.3579777-1-ramonjesusmiranda@gmail.com/]
+---
+ .../qcom/iris/iris_hfi_gen2_response.c        | 39 ++++++++++++-------
+ 1 file changed, 26 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index b4c0a3c..b9647a3 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -215,11 +215,15 @@ static int iris_hfi_gen2_handle_session_info(struct iris_inst *inst,
+ 		break;
+ 	case HFI_INFO_HFI_FLAG_DRAIN_LAST:
+ 		info = "drain last flag";
+-		ret = iris_inst_sub_state_change_drain_last(inst);
++		/* stale after an aborted drain: not an error of the session */
++		if (iris_inst_sub_state_change_drain_last(inst))
++			info = "stale drain last flag (dropped)";
+ 		break;
+ 	case HFI_INFO_HFI_FLAG_PSC_LAST:
+ 		info = "drc last flag";
+-		ret = iris_inst_sub_state_change_drc_last(inst);
++		/* stale after an aborted source change: not an error */
++		if (iris_inst_sub_state_change_drc_last(inst))
++			info = "stale drc last flag (dropped)";
+ 		break;
+ 	default:
+ 		info = "unknown";
+@@ -350,20 +354,29 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
+ {
+ 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
+ 	struct v4l2_m2m_buffer *m2m_buffer, *n;
++	u32 hfi_flags = hfi_buffer->flags;
+ 	struct iris_buffer *buf;
+ 	bool found = false;
+-	int ret;
+ 
+-	if (hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST) {
+-		ret = iris_inst_sub_state_change_drain_last(inst);
+-		if (ret)
+-			return ret;
++	/*
++	 * A LAST flag that no longer matches the state (the drain or source
++	 * change was aborted by restarting OUTPUT) is dropped, but the buffer
++	 * is still returned: bailing out here would leave it queued forever.
++	 * A flag for a LAST already announced by a session info packet is
++	 * kept.
++	 */
++	if (hfi_flags & HFI_BUF_FW_FLAG_LAST &&
++	    !(inst->sub_state & IRIS_INST_SUB_DRAIN_LAST) &&
++	    iris_inst_sub_state_change_drain_last(inst)) {
++		dev_dbg(inst->core->dev, "stale drain last flag dropped\n");
++		hfi_flags &= ~HFI_BUF_FW_FLAG_LAST;
+ 	}
+ 
+-	if (hfi_buffer->flags & HFI_BUF_FW_FLAG_PSC_LAST) {
+-		ret = iris_inst_sub_state_change_drc_last(inst);
+-		if (ret)
+-			return ret;
++	if (hfi_flags & HFI_BUF_FW_FLAG_PSC_LAST &&
++	    !(inst->sub_state & IRIS_INST_SUB_DRC_LAST) &&
++	    iris_inst_sub_state_change_drc_last(inst)) {
++		dev_dbg(inst->core->dev, "stale drc last flag dropped\n");
++		hfi_flags &= ~HFI_BUF_FW_FLAG_PSC_LAST;
+ 	}
+ 
+ 	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, m2m_buffer, n) {
+@@ -388,10 +401,10 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
+ 	buf->attr &= ~BUF_ATTR_QUEUED;
+ 	buf->attr |= BUF_ATTR_DEQUEUED;
+ 
+-	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_buffer->flags);
++	buf->flags = iris_hfi_gen2_get_driver_buffer_flags(inst, hfi_flags);
+ 
+ 	if (!buf->data_size && inst->state == IRIS_INST_STREAMING &&
+-	    !(hfi_buffer->flags & HFI_BUF_FW_FLAG_LAST)) {
++	    !(hfi_flags & HFI_BUF_FW_FLAG_LAST)) {
+ 		buf->flags |= V4L2_BUF_FLAG_ERROR;
+ 	}
+ 

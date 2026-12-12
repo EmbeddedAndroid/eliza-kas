@@ -27,6 +27,10 @@ recipes of the pinned meta-qcom).
 - linux-qcom-eliza: CONFIG_SW_SYNC, and KUnit with the dma-buf tests
   as modules (eliza-lab-igt.cfg), for IGT kms_atomic_interruptible and
   dmabuf. KUnit runs nothing unless its module is loaded.
+- linux-qcom-eliza: the iris decoder state and teardown fixes posted to
+  linux-media on 2026-12-08 (0001-0007): buffers returned to vb2 when
+  STREAMON fails, and a seek (OUTPUT restart) that aborts a pending
+  source change or drain. Drop them when they land in qcom-next.
 
 ## meta-qcom eliza/repro
 qualcomm-linux/meta-qcom master 3fee3ada3c49 plus, in order: the

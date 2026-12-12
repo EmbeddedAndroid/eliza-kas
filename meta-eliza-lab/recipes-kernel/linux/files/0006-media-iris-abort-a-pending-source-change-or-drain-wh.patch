@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Date: Tue, 8 Dec 2026 18:42:52 +0000
+Subject: [PATCH 6/7] media: iris: abort a pending source change or drain when
+ OUTPUT is restarted
+
+Restarting the OUTPUT queue starts a seek. The decoder interface says it
+aborts a source change sequence and finishes or aborts a drain, and that
+decoding then resumes without V4L2_DEC_CMD_START.
+
+iris keeps DRC/DRC_LAST or DRAIN/DRAIN_LAST across STREAMOFF/STREAMON of
+OUTPUT, and iris_process_streamon_input() pauses the input port again
+because of them. The CAPTURE queue also keeps last_buffer_dequeued, so
+VIDIOC_DQBUF keeps returning -EPIPE. A client that follows the
+specification waits forever. With DRC still set, the source change that
+the firmware reports for the new position is rejected by
+iris_inst_sub_state_change_drc() and no event is queued for it. Seen
+with FFmpeg's v4l2m2m decoder in mpv and Firefox: H.264 stopped after a
+few consecutive seeks (9 of 40), HEVC as well.
+
+On STREAMON(OUTPUT), clear a pending DRC or DRAIN sequence. If the
+firmware paused the CAPTURE port at the LAST buffer, resume it the same
+way V4L2_DEC_CMD_START does. Clear last_buffer_dequeued on the CAPTURE
+queue and the mem2mem stopped state; without the latter, a later drain
+never queues V4L2_EVENT_EOS again, because iris only queues it when
+v4l2_m2m_has_stopped() is false and nothing clears it.
+
+The problem was found, and this change written, with the help of an AI
+coding assistant (Claude); the submitter reviewed and tested it.
+
+Fixes: c1f8b2cc72ec ("media: iris: handle streamoff/on from client in dynamic resolution change")
+Fixes: d09100763bed ("media: iris: add support for drain sequence")
+Cc: stable@vger.kernel.org # 6.18
+Signed-off-by: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Context rebased onto 5124d7d4eb49 (iris_set_core_id sits above
+iris_process_streamon_input there); the change itself is unmodified.
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Upstream-Status: Submitted [https://lore.kernel.org/all/20261208184253.3579777-1-ramonjesusmiranda@gmail.com/]
+---
+ .../media/platform/qcom/iris/iris_common.c    | 53 +++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_common.c b/drivers/media/platform/qcom/iris/iris_common.c
+index ade21af..ca48a75 100644
+--- a/drivers/media/platform/qcom/iris/iris_common.c
++++ b/drivers/media/platform/qcom/iris/iris_common.c
+@@ -56,6 +56,53 @@ int iris_set_core_id(struct iris_inst *inst)
+ 	return hfi_ops->session_set_core_id(inst, inst->core_id);
+ }
+ 
++/*
++ * Restarting the OUTPUT queue starts a seek: it aborts a source change or a
++ * drain sequence that is still pending, and decoding resumes without
++ * V4L2_DEC_CMD_START (dev-decoder.rst, Drain and Dynamic Resolution Change).
++ * Resume the CAPTURE port if the firmware paused it at the LAST buffer, and
++ * let the CAPTURE queue be dequeued again.
++ */
++static int iris_abort_drc_and_drain(struct iris_inst *inst)
++{
++	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
++	struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
++	enum iris_inst_sub_state clear_sub_state = 0;
++	int ret = 0;
++
++	if (inst->sub_state & IRIS_INST_SUB_DRC)
++		clear_sub_state |= IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
++	if (inst->sub_state & IRIS_INST_SUB_DRAIN)
++		clear_sub_state |= IRIS_INST_SUB_DRAIN | IRIS_INST_SUB_DRAIN_LAST;
++
++	if (!clear_sub_state)
++		return 0;
++
++	/*
++	 * The firmware pauses the CAPTURE port at the LAST buffer of the
++	 * sequence. Resume it only in that case and only while CAPTURE is
++	 * streaming: a stopped CAPTURE port is restarted by STREAMON(CAPTURE).
++	 */
++	if (inst->sub_state & IRIS_INST_SUB_OUTPUT_PAUSE &&
++	    inst->sub_state & (IRIS_INST_SUB_DRC_LAST | IRIS_INST_SUB_DRAIN_LAST) &&
++	    vb2_is_streaming(dst_vq)) {
++		if (inst->sub_state & IRIS_INST_SUB_DRC_LAST)
++			ret = hfi_ops->session_resume_drc(inst,
++							  V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++		else if (hfi_ops->session_resume_drain)
++			ret = hfi_ops->session_resume_drain(inst,
++							    V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++		if (ret)
++			return ret;
++		clear_sub_state |= IRIS_INST_SUB_OUTPUT_PAUSE;
++	}
++
++	vb2_clear_last_buffer_dequeued(dst_vq);
++	v4l2_m2m_clear_state(inst->m2m_ctx);
++
++	return iris_inst_change_sub_state(inst, clear_sub_state, 0);
++}
++
+ int iris_process_streamon_input(struct iris_inst *inst)
+ {
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+@@ -74,6 +121,12 @@ int iris_process_streamon_input(struct iris_inst *inst)
+ 			return ret;
+ 	}
+ 
++	if (inst->domain == DECODER) {
++		ret = iris_abort_drc_and_drain(inst);
++		if (ret)
++			return ret;
++	}
++
+ 	if (inst->domain == DECODER &&
+ 	    (inst->sub_state & IRIS_INST_SUB_DRC ||
+ 	     inst->sub_state & IRIS_INST_SUB_DRAIN ||

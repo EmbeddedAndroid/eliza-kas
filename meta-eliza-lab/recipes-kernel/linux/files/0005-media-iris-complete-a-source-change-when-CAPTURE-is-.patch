@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Date: Tue, 8 Dec 2026 18:42:51 +0000
+Subject: [PATCH 5/7] media: iris: complete a source change when CAPTURE is
+ restarted without LAST
+
+The decoder interface allows the client to resume after a source change
+either with V4L2_DEC_CMD_START or with VIDIOC_STREAMOFF/VIDIOC_STREAMON on
+the CAPTURE queue. iris_process_streamon_output() only completes the
+sequence when the firmware has already sent PSC_LAST (DRC and DRC_LAST
+both set). If CAPTURE is restarted before that, DRC is left set, the
+input port is not resumed, and iris_inst_sub_state_change_drc() rejects
+the next source change with -EINVAL, so its event is never queued.
+
+This is not only a race: on X1E80100 (Surface Pro 11) the firmware does
+not send PSC_LAST at all for the source change that follows a seek in
+VP9 or AV1 streams (traced with kprobes on
+iris_hfi_gen2_handle_output_buffer: H.264 returns an empty CAPTURE buffer
+with HFI_BUF_FW_FLAG_PSC_LAST right after the source change, VP9 returns
+nothing while 16-19 CAPTURE buffers are queued to the firmware), so a
+client can only resume by restarting CAPTURE.
+
+Treat a pending source change as active on STREAMON(CAPTURE) whether or
+not the LAST flag arrived.
+
+The problem was found, and this change written, with the help of an AI
+coding assistant (Claude); the submitter reviewed and tested it.
+
+Fixes: c1f8b2cc72ec ("media: iris: handle streamoff/on from client in dynamic resolution change")
+Cc: stable@vger.kernel.org # 6.18
+Signed-off-by: Ramon Jesus Miranda <ramonjesusmiranda@gmail.com>
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Upstream-Status: Submitted [https://lore.kernel.org/all/20261208184253.3579777-1-ramonjesusmiranda@gmail.com/]
+---
+ drivers/media/platform/qcom/iris/iris_common.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_common.c b/drivers/media/platform/qcom/iris/iris_common.c
+index abea680..ade21af 100644
+--- a/drivers/media/platform/qcom/iris/iris_common.c
++++ b/drivers/media/platform/qcom/iris/iris_common.c
+@@ -112,8 +112,18 @@ int iris_process_streamon_output(struct iris_inst *inst)
+ 	drain_active = inst->sub_state & IRIS_INST_SUB_DRAIN &&
+ 		inst->sub_state & IRIS_INST_SUB_DRAIN_LAST;
+ 
++	/*
++	 * A source change may also be completed by restarting the CAPTURE
++	 * queue without waiting for the buffer marked LAST (dev-decoder.rst,
++	 * Dynamic Resolution Change). The firmware does not always send
++	 * PSC_LAST (VP9 and AV1 after a seek do not), so do not require
++	 * DRC_LAST while OUTPUT is streaming: otherwise DRC stays set and the
++	 * next source change event is dropped. With OUTPUT stopped, the
++	 * sequence is aborted when OUTPUT is restarted.
++	 */
+ 	drc_active = inst->sub_state & IRIS_INST_SUB_DRC &&
+-		inst->sub_state & IRIS_INST_SUB_DRC_LAST;
++		(inst->sub_state & IRIS_INST_SUB_DRC_LAST ||
++		 inst->state == IRIS_INST_INPUT_STREAMING);
+ 
+ 	if (drc_active)
+ 		clear_sub_state = IRIS_INST_SUB_DRC | IRIS_INST_SUB_DRC_LAST;
