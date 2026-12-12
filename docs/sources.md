@@ -24,6 +24,9 @@ recipes of the pinned meta-qcom).
 - valgrind: decodes RETAA/RETAB and the FEAT_LRCPC2 STLUR/LDAPUR forms
   (bug 519254). Without them every program dies with SIGILL in ld.so
   under valgrind on the armv8-6a tune.
+- linux-qcom-eliza: CONFIG_SW_SYNC, and KUnit with the dma-buf tests
+  as modules (eliza-lab-igt.cfg), for IGT kms_atomic_interruptible and
+  dmabuf. KUnit runs nothing unless its module is loaded.
 
 ## meta-qcom eliza/repro
 qualcomm-linux/meta-qcom master 3fee3ada3c49 plus, in order: the
