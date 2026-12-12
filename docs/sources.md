@@ -27,6 +27,9 @@ recipes of the pinned meta-qcom).
 - linux-qcom-eliza: CONFIG_SW_SYNC, and KUnit with the dma-buf tests
   as modules (eliza-lab-igt.cfg), for IGT kms_atomic_interruptible and
   dmabuf. KUnit runs nothing unless its module is loaded.
+- vulkan-samples: built for Wayland and installed with its assets and
+  shaders in /opt/vulkan-samples (the samples load them from their
+  working directory); the GPU suites run them under Weston.
 - linux-qcom-eliza: the iris decoder state and teardown fixes posted to
   linux-media on 2026-12-08 (0001-0007): buffers returned to vb2 when
   STREAMON fails, and a seek (OUTPUT restart) that aborts a pending
