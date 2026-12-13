@@ -36,6 +36,10 @@ recipes of the pinned meta-qcom).
   linux-media on 2026-12-08 (0001-0007): buffers returned to vb2 when
   STREAMON fails, and a seek (OUTPUT restart) that aborts a pending
   source change or drain. Drop them when they land in qcom-next.
+- linux-qcom-eliza: the iris timestamp metadata out-of-bounds fix
+  (0008, posted to linux-media 2026-11-17, reviewed, not merged): with
+  UBSAN_TRAP a capture buffer whose timestamp is not in the table, as
+  after a seek, kills the iris interrupt thread and wedges the codec.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
