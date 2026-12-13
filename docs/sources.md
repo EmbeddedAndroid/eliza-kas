@@ -36,6 +36,9 @@ recipes of the pinned meta-qcom).
   linux-media on 2026-12-08 (0001-0007): buffers returned to vb2 when
   STREAMON fails, and a seek (OUTPUT restart) that aborts a pending
   source change or drain. Drop them when they land in qcom-next.
+- audioreach-kernel: drop the audio memory fd entries of a removed
+  device (not posted yet): without it closing the packet device after an
+  ADSP restart oopses in msm_audio_mem_free.
 
 ## meta-qcom eliza/repro
 qualcomm-linux/meta-qcom master 3fee3ada3c49 plus, in order: the

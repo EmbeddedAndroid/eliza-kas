@@ -1,0 +1,115 @@
+From 07602a7da514682b270de5df5b8f83b6d71beefd Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Sun, 13 Dec 2026 18:05:10 +0000
+Subject: [PATCH] audioreach-driver: drop audio mem fd entries on remove
+
+msm_audio_mem_fd_list is global and each entry stores the q6apm-dais
+device it was mapped through. On an ADSP crash q6apm_audio_pkt_remove
+depopulates that device, but q6apm_audio_mem_remove leaves its entries
+on the list. When userspace then closes the packet device,
+audio_pkt_release runs msm_audio_mem_crash_handler, which reads the
+driver data of the removed device, gets NULL and faults:
+
+  pc : msm_audio_mem_free+0x24/0x160 [audioreach_driver]
+  lr : msm_audio_mem_crash_handler+0x98/0x1d0 [audioreach_driver]
+   audio_pkt_release+0x188/0x1c8 [audioreach_driver]
+
+Seen on an Eliza EVK after an ADSP fatal error, once PipeWire exits.
+It needs a client holding mapped buffers across the SSR, which is why
+it went unnoticed.
+
+Release the entries of the removed device in q6apm_audio_mem_remove,
+while mem_data is still valid, with the per-entry cleanup moved into a
+helper shared with the crash handler.
+
+Fixes: fbdd8f6ae1c3 ("Initial commit")
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Upstream-Status: Pending [to github.com/AudioReach/audioreach-kernel, not posted yet]
+---
+ audioreach-driver/q6apm_audio_mem.c | 43 +++++++++++++++++++++++------
+ 1 file changed, 34 insertions(+), 9 deletions(-)
+
+diff --git a/audioreach-driver/q6apm_audio_mem.c b/audioreach-driver/q6apm_audio_mem.c
+index 229f3da..adb7ea8 100644
+--- a/audioreach-driver/q6apm_audio_mem.c
++++ b/audioreach-driver/q6apm_audio_mem.c
+@@ -1236,6 +1236,37 @@ static int msm_audio_hyp_unassign(struct msm_audio_fd_data *msm_audio_fd_data)
+ }
+ #endif
+ 
++static void msm_audio_mem_release_fd(struct msm_audio_fd_data *fd_data,
++				     struct msm_audio_mem_private *mem_data)
++{
++#ifdef QCOM_HYP_ASSIGN
++	if (fd_data->hyp_assign)
++		msm_audio_hyp_unassign(fd_data);
++#endif
++	if (fd_data->handle)
++		msm_audio_mem_free(fd_data->handle, mem_data);
++}
++
++/*
++ * The fd list entries point at this device; drop them while mem_data is
++ * still valid, or a later crash handler run dereferences a removed device.
++ */
++static void msm_audio_mem_release_dev_fds(struct msm_audio_mem_private *mem_data)
++{
++	struct msm_audio_fd_data *fd_data, *tmp;
++
++	mutex_lock(&msm_audio_mem_fd_list.list_mutex);
++	list_for_each_entry_safe(fd_data, tmp,
++				 &msm_audio_mem_fd_list.fd_list, list) {
++		if (fd_data->dev != mem_data->cb_dev)
++			continue;
++		msm_audio_mem_release_fd(fd_data, mem_data);
++		list_del(&fd_data->list);
++		kfree(fd_data);
++	}
++	mutex_unlock(&msm_audio_mem_fd_list.list_mutex);
++}
++
+ /**
+  * msm_audio_mem_crash_handler -
+  *        handles cleanup after userspace crashes.
+@@ -1246,21 +1277,13 @@ void msm_audio_mem_crash_handler(void)
+ {
+ 	struct msm_audio_fd_data *msm_audio_fd_data = NULL;
+ 	struct list_head *ptr, *next;
+-	void *handle = NULL;
+ 	struct msm_audio_mem_private *mem_data = NULL;
+ 
+ 	mutex_lock(&(msm_audio_mem_fd_list.list_mutex));
+ 	list_for_each_entry(msm_audio_fd_data,
+ 		&msm_audio_mem_fd_list.fd_list, list) {
+-		handle = msm_audio_fd_data->handle;
+ 		mem_data = dev_get_drvdata(msm_audio_fd_data->dev);
+-		/*  clean if CMA was used*/
+-#ifdef QCOM_HYP_ASSIGN
+-		if (msm_audio_fd_data->hyp_assign)
+-			msm_audio_hyp_unassign(msm_audio_fd_data);
+-#endif
+-		if (handle)
+-			msm_audio_mem_free(handle, mem_data);
++		msm_audio_mem_release_fd(msm_audio_fd_data, mem_data);
+ 	}
+ 	list_for_each_safe(ptr, next,
+ 		&msm_audio_mem_fd_list.fd_list) {
+@@ -1584,6 +1607,7 @@ static void q6apm_audio_mem_remove(struct platform_device *pdev)
+ {
+ 	struct msm_audio_mem_private *mem_data = dev_get_drvdata(&pdev->dev);
+ 
++	msm_audio_mem_release_dev_fds(mem_data);
+ 	if (mem_data->cma_pdev)
+ 		platform_device_unregister(mem_data->cma_pdev);
+ 	mem_data->smmu_enabled = false;
+@@ -1596,6 +1620,7 @@ static int q6apm_audio_mem_remove(struct platform_device *pdev)
+ {
+ 	struct msm_audio_mem_private *mem_data = dev_get_drvdata(&pdev->dev);
+ 
++	msm_audio_mem_release_dev_fds(mem_data);
+ 	if (mem_data->cma_pdev)
+ 		platform_device_unregister(mem_data->cma_pdev);
+ 	mem_data->smmu_enabled = false;
+-- 
+2.43.0
+
