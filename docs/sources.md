@@ -40,6 +40,9 @@ recipes of the pinned meta-qcom).
   (0008, posted to linux-media 2026-11-17, reviewed, not merged): with
   UBSAN_TRAP a capture buffer whose timestamp is not in the table, as
   after a seek, kills the iris interrupt thread and wedges the codec.
+- linux-qcom-eliza: the hci_qca fix for a failed UART reopen (0009,
+  bluetooth-next 45e28b01e4d0): without it a Bluetooth power-on that
+  races a suspend oopses in hci_uart_flush.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
