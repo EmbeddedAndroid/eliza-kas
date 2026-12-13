@@ -43,6 +43,9 @@ recipes of the pinned meta-qcom).
 - linux-qcom-eliza: the hci_qca fix for a failed UART reopen (0009,
   bluetooth-next 45e28b01e4d0): without it a Bluetooth power-on that
   races a suspend oopses in hci_uart_flush.
+- linux-qcom-eliza: ath12k reports an aborted scan before suspend
+  (0010, posted to linux-wireless 2026-11-10, no review yet): without it a
+  suspend during a scan warns on resume.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
