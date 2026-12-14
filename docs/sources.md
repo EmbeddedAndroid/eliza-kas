@@ -46,6 +46,13 @@ recipes of the pinned meta-qcom).
 - linux-qcom-eliza: ath12k reports an aborted scan before suspend
   (0010, posted to linux-wireless 2026-11-10, no review yet): without it a
   suspend during a scan warns on resume.
+- linux-qcom-eliza: the iris decoder seek fixes (0011-0013, fix_dec_seek
+  v3, posted to linux-media 2026-11-25, reviewed, not merged) and two
+  patches of the iris drc-fixes series (0014-0015, 6/11 and 11/11, posted
+  2026-11-25, no review yet; 0015 backported): without them a seek resends
+  the input configuration and turns into a source change, HEVC 2160p
+  fails with insufficient resources after a drain, and a seek during a
+  drain returns a second LAST buffer that ends the stream.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.

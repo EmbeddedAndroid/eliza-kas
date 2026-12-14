@@ -1,0 +1,66 @@
+From: Neil Armstrong <neil.armstrong@linaro.org>
+Date: Wed, 25 Nov 2026 14:09:33 +0100
+Subject: [PATCH] media: iris: don't return a spurious LAST buffer
+
+While a source change or a drain is pending and inst->last_buffer_dequeued
+is not set, iris_vb2_buf_queue() returns a queued CAPTURE buffer as an
+empty LAST buffer. The client then gets a LAST buffer the specification
+does not expect in two cases:
+
+- iris_process_streamon_input() clears last_buffer_dequeued on every
+  STREAMON(OUTPUT). After a seek done while a source change is pending
+  and its LAST buffer was dequeued, the next queued CAPTURE buffer is
+  returned as a second LAST buffer;
+
+- vb2 calls buf_queue() for the buffers queued before STREAMON(CAPTURE)
+  before start_streaming(), which completes the pending source change or
+  drain. One of them is returned as LAST although that STREAMON resumes
+  the decoder.
+
+Keep last_buffer_dequeued on STREAMON(OUTPUT) while a source change is
+pending, and only return a LAST buffer from iris_vb2_buf_queue() once
+start_streaming() has been called.
+
+Fixes: f15cb8652b4f ("media: iris: Improve last flag handling")
+Fixes: 92e007ca5ab6 ("media: iris: Add V4L2 streaming support for encoder video device")
+Signed-off-by: Neil Armstrong <neil.armstrong@linaro.org>
+Link: https://patch.msgid.link/20261125-topic-iris-decoder-drc-fixes-v1-6-58b9f6b3fe86@linaro.org
+Upstream-Status: Submitted [https://patch.msgid.link/20261125-topic-iris-decoder-drc-fixes-v1-6-58b9f6b3fe86@linaro.org]
+---
+ drivers/media/platform/qcom/iris/iris_common.c | 4 +++-
+ drivers/media/platform/qcom/iris/iris_vb2.c    | 7 ++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_common.c b/drivers/media/platform/qcom/iris/iris_common.c
+index 61634df56797..c3712a29ca85 100644
+--- a/drivers/media/platform/qcom/iris/iris_common.c
++++ b/drivers/media/platform/qcom/iris/iris_common.c
+@@ -83,7 +83,9 @@ int iris_process_streamon_input(struct iris_inst *inst)
+ 	if (ret)
+ 		return ret;
+ 
+-	inst->last_buffer_dequeued = false;
++	/* A seek does not complete a pending source change */
++	if (!(inst->domain == DECODER && inst->sub_state & IRIS_INST_SUB_DRC))
++		inst->last_buffer_dequeued = false;
+ 
+ 	return iris_inst_change_sub_state(inst, 0, set_sub_state);
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index 426810c848a4..b56c855567a6 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -335,7 +335,12 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
+ 		goto exit;
+ 	}
+ 
+-	if (!inst->last_buffer_dequeued && V4L2_TYPE_IS_CAPTURE(vb2->vb2_queue->type)) {
++	/*
++	 * Buffers queued before STREAMON(CAPTURE) come here before
++	 * start_streaming(), which completes the source change or drain.
++	 */
++	if (!inst->last_buffer_dequeued && V4L2_TYPE_IS_CAPTURE(vb2->vb2_queue->type) &&
++	    vb2_start_streaming_called(vb2->vb2_queue)) {
+ 		if ((inst->sub_state & IRIS_INST_SUB_DRC &&
+ 		     inst->sub_state & IRIS_INST_SUB_DRC_LAST) ||
+ 		    (inst->sub_state & IRIS_INST_SUB_DRAIN &&

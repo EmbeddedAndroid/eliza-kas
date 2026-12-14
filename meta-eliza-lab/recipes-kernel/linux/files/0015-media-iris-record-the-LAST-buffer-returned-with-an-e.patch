@@ -1,0 +1,64 @@
+From: Neil Armstrong <neil.armstrong@linaro.org>
+Date: Wed, 25 Nov 2026 14:09:38 +0100
+Subject: [PATCH] media: iris: record the LAST buffer returned with an error
+
+The empty buffer that ends a drain or a source change can come with
+V4L2_BUF_FLAG_ERROR, e.g. from the frame information of a frame flushed
+by a seek. iris_vb2_buffer_done() returns it without setting
+inst->last_buffer_dequeued, nor signalling the end of a drain.
+
+A client following the specification may queue its CAPTURE buffers again
+before V4L2_DEC_CMD_START. iris_vb2_buf_queue() then returns one of them
+as a second LAST buffer, as none was recorded for the pending source
+change.
+
+Record the LAST buffer whatever its state.
+
+Fixes: b791dcfcba3a ("media: iris: Add handling for corrupt and drop frames")
+Signed-off-by: Neil Armstrong <neil.armstrong@linaro.org>
+Link: https://patch.msgid.link/20261125-topic-iris-decoder-drc-fixes-v1-11-58b9f6b3fe86@linaro.org
+[tyler: backport to 7.3: iris_vb2_signal_eos is not in this tree, move the existing LAST bookkeeping ahead of the ERROR return instead]
+Upstream-Status: Submitted [https://patch.msgid.link/20261125-topic-iris-decoder-drc-fixes-v1-11-58b9f6b3fe86@linaro.org]
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -896,6 +896,18 @@
+ 
+ 	vbuf->flags |= buf->flags;
+ 
++	if (vbuf->flags & V4L2_BUF_FLAG_LAST) {
++		if (!v4l2_m2m_has_stopped(m2m_ctx)) {
++			const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
++
++			/* only a drain ends the stream, a source change does not */
++			if (inst->sub_state & IRIS_INST_SUB_DRAIN)
++				v4l2_event_queue_fh(&inst->fh, &ev);
++			v4l2_m2m_mark_stopped(m2m_ctx);
++		}
++		inst->last_buffer_dequeued = true;
++	}
++
+ 	if (buf->flags & V4L2_BUF_FLAG_ERROR) {
+ 		state = VB2_BUF_STATE_ERROR;
+ 		vb2_set_plane_payload(vb2, 0, 0);
+@@ -912,18 +924,6 @@
+ 		vbuf->sequence = inst->sequence_out++;
+ 	}
+ 
+-	if (vbuf->flags & V4L2_BUF_FLAG_LAST) {
+-		if (!v4l2_m2m_has_stopped(m2m_ctx)) {
+-			const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
+-
+-			/* only a drain ends the stream, a source change does not */
+-			if (inst->sub_state & IRIS_INST_SUB_DRAIN)
+-				v4l2_event_queue_fh(&inst->fh, &ev);
+-			v4l2_m2m_mark_stopped(m2m_ctx);
+-		}
+-		inst->last_buffer_dequeued = true;
+-	}
+-
+ 	state = VB2_BUF_STATE_DONE;
+ 	vb2->timestamp = buf->timestamp;
+ 	v4l2_m2m_buf_done(vbuf, state);
