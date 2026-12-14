@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Mon, 14 Dec 2026 23:30:23 +0000
+Subject: [PATCH] drm/msm/hdmi: do not reset the PHY under an enabled output
+
+Since hpd_enable is wired to the bridge HPD ops it runs from
+drm_kms_helper_poll_enable on every system resume, which
+drm_mode_config_helper_resume calls only after drm_atomic_helper_resume
+has enabled the output again. msm_hdmi_hpd_enable then drops the
+controller enable and resets the PHY and PLL for 100 ms under the
+running display, and it never recovers: on the Eliza EVK every s2idle
+cycle with HDMI ends in "vblank timeout" and "wait for commit done
+returned -110", and the DPU interrupt count stays flat until a full
+modeset. A function trace of the resume shows pre_enable and
+dpu_encoder_phys_vid_enable followed by msm_hdmi_hpd_enable; with
+drm_kms_helper.poll=N before suspend the display survives the same
+resume. At boot HPD is enabled before the first modeset, which hid it.
+
+Reset the PHY in msm_hdmi_hpd_enable only while the output is off;
+otherwise pre_enable has just initialised it.
+
+Fixes: 666832f7c261 ("drm/msm/hdmi: wire in hpd_enable/hpd_disable bridge ops")
+Upstream-Status: Pending
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/hdmi/hdmi_hpd.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/hdmi/hdmi_hpd.c b/drivers/gpu/drm/msm/hdmi/hdmi_hpd.c
+index 2cccd9062584..5aebe468f8d6 100644
+--- a/drivers/gpu/drm/msm/hdmi/hdmi_hpd.c
++++ b/drivers/gpu/drm/msm/hdmi/hdmi_hpd.c
+@@ -77,8 +77,14 @@ void msm_hdmi_hpd_enable(struct drm_bridge *bridge)
+ 		return;
+ 
+ 	mutex_lock(&hdmi->state_mutex);
+-	msm_hdmi_set_mode(hdmi, false);
+-	msm_hdmi_phy_reset(hdmi);
++	/*
++	 * On resume the output is enabled again before HPD, and resetting
++	 * the PHY under it leaves the display without vblanks.
++	 */
++	if (!hdmi->power_on) {
++		msm_hdmi_set_mode(hdmi, false);
++		msm_hdmi_phy_reset(hdmi);
++	}
+ 	msm_hdmi_set_mode(hdmi, true);
+ 
+ 	hdmi->hpd_enabled = true;
+-- 
+2.53.0
+

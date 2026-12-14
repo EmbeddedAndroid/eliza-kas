@@ -53,6 +53,9 @@ recipes of the pinned meta-qcom).
   the input configuration and turns into a source change, HEVC 2160p
   fails with insufficient resources after a drain, and a seek during a
   drain returns a second LAST buffer that ends the stream.
+- linux-qcom-eliza: msm hdmi no longer resets the PHY in hpd_enable while
+  the output is on (0016, ours, not posted yet): without it every s2idle
+  resume with an HDMI monitor leaves the display without vblanks.
 - gstreamer1.0-plugins-good: the v4l2 buffer pool no longer resurrects
   capture buffers while streamoff returns them (not posted yet; GStreamer
   issues #4200 and #5434): without it a flushing seek can deadlock on the

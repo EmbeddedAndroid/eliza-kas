@@ -9,6 +9,8 @@ SRC_URI += "file://eliza-lab-igt.cfg"
 # 0011-0013 iris seek fixes (fix_dec_seek v3), linux-media 2026-11-25;
 # 0014-0015 iris spurious and errored LAST buffers (drc-fixes 6/11, 11/11),
 # linux-media 2026-11-25
+# 0016 msm hdmi: no PHY reset under an enabled output (s2idle resume), ours,
+# not posted yet
 SRC_URI += " \
     file://0001-media-iris-return-pre-queued-buffers-as-QUEUED-when-.patch \
     file://0002-media-iris-send-V4L2_EVENT_EOS-only-at-the-end-of-a-.patch \
@@ -25,4 +27,5 @@ SRC_URI += " \
     file://0013-media-iris-Use-firmware-reported-count-for-output-bu.patch \
     file://0014-media-iris-don-t-return-a-spurious-LAST-buffer.patch \
     file://0015-media-iris-record-the-LAST-buffer-returned-with-an-e.patch \
+    file://0016-drm-msm-hdmi-do-not-reset-the-PHY-under-an-enabled-o.patch \
 "
