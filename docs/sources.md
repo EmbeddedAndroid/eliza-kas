@@ -53,6 +53,10 @@ recipes of the pinned meta-qcom).
   the input configuration and turns into a source change, HEVC 2160p
   fails with insufficient resources after a drain, and a seek during a
   drain returns a second LAST buffer that ends the stream.
+- gstreamer1.0-plugins-good: the v4l2 buffer pool no longer resurrects
+  capture buffers while streamoff returns them (not posted yet; GStreamer
+  issues #4200 and #5434): without it a flushing seek can deadlock on the
+  pool object lock, as SVI-079 does on VP9 480p.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.

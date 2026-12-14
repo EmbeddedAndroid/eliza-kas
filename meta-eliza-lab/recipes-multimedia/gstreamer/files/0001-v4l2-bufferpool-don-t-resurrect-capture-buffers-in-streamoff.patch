@@ -1,0 +1,59 @@
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Mon, 14 Dec 2026 09:20:00 +0000
+Subject: [PATCH] v4l2: bufferpool: don't resurrect capture buffers in streamoff
+
+A flushing seek on a v4l2 decoder can freeze the pipeline for good.
+gst_v4l2_buffer_pool_flush() takes the pool object lock around
+gst_v4l2_buffer_pool_streamoff(), which hands each queued capture buffer
+back to the base class. A buffer whose size no longer matches the pool,
+as after a dequeue with bytesused 0 (a VP9 frame that is not shown), is
+discarded there: freeing its memory emits group-released, and
+gst_v4l2_buffer_pool_group_released() resurrects a buffer, whose release
+reaches gst_v4l2_buffer_pool_qbuf() and takes the pool object lock again
+on the same thread. The resurrected buffer would also be queued into a
+queue that is being stopped.
+
+Block the group-released handler while streamoff returns the capture
+buffers. The next streamon already resurrects the buffers missing from
+the queue.
+
+Upstream issues #4200 and #5434 report the same stack.
+
+Upstream-Status: Pending
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+--- a/sys/v4l2/gstv4l2bufferpool.c
++++ b/sys/v4l2/gstv4l2bufferpool.c
+@@ -744,6 +744,7 @@
+ {
+   GstBufferPoolClass *pclass = GST_BUFFER_POOL_CLASS (parent_class);
+   GstV4l2Object *obj = pool->obj;
++  gboolean block;
+   gint i;
+ 
+   if (!pool->streaming)
+@@ -770,6 +771,14 @@
+       break;
+   }
+ 
++  /* A released buffer the base class discards frees its memory, and the
++   * group-released handler would resurrect it into the queue being stopped,
++   * taking the pool object lock that gst_v4l2_buffer_pool_flush() holds.
++   * The next streamon resurrects the missing capture buffers. */
++  block = !V4L2_TYPE_IS_OUTPUT (obj->type) && pool->group_released_handler > 0;
++  if (block)
++    g_signal_handler_block (pool->vallocator, pool->group_released_handler);
++
+   for (i = 0; i < VIDEO_MAX_FRAME; i++) {
+     gint old_buffer_state =
+         g_atomic_int_and (&pool->buffer_state[i], ~BUFFER_STATE_QUEUED);
+@@ -790,6 +799,9 @@
+       g_atomic_int_add (&pool->num_queued, -1);
+     }
+   }
++
++  if (block)
++    g_signal_handler_unblock (pool->vallocator, pool->group_released_handler);
+ }
+ 
+ static void
