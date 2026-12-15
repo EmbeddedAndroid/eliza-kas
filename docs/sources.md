@@ -63,6 +63,10 @@ recipes of the pinned meta-qcom).
   capture buffers while streamoff returns them (not posted yet; GStreamer
   issues #4200 and #5434): without it a flushing seek can deadlock on the
   pool object lock, as SVI-079 does on VP9 480p.
+- gstreamer1.0-plugins-good: v4l2 decoders accept any colorimetry on
+  their coded input caps (backport of 8902a45b, in 1.28.9): without it a
+  decoder refuses a stream whose colorimetry it did not probe, such as
+  the 2:4:5:4 the Eliza encoder writes for BT.601 input.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
