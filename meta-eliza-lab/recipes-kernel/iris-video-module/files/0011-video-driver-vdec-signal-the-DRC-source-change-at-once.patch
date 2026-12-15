@@ -1,0 +1,320 @@
+From cf085d1e88452181cb49b60b9d423c3db53ba55c Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Tue, 15 Dec 2026 14:48:56 +0000
+Subject: [PATCH] video-driver: vdec: signal the DRC source change at once
+
+Since b6632418 the decoder holds V4L2_EVENT_SOURCE_CHANGE during a
+dynamic resolution change until the client dequeues LAST. The
+specification sends the event first. GStreamer only takes LAST as the
+end of a resolution change drain after the event, so its output stops
+at the first mid-stream change: SVI-024, 025, 063 and 065 give the MD5
+of the pictures before it.
+
+The hold was for FFmpeg's early STREAMON(CAPTURE): the first settings
+change then leaves CAPTURE unchanged and FFmpeg sends START before
+LAST. It does not cover it either: a 320x240 H.264 stream whose first
+change only raises the buffer count ends in a fatal session error.
+
+Send the event at once. As upstream iris does, complete an unchanged
+first settings change after an early STREAMON(CAPTURE) without an
+event: on its PSC_LAST resume as START does and queue that buffer back
+to the firmware. Signal it if a queue stops first.
+
+Fixes: b6632418f494 ("video-driver: vdec: hold the DRC source change until LAST")
+Link: https://lore.kernel.org/all/20261125-topic-iris-decoder-drc-fixes-v1-10-58b9f6b3fe86@linaro.org/
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Upstream-Status: Pending [qualcomm-linux/video-driver]
+---
+ driver/vidc/inc/msm_vdec.h           |  2 +
+ driver/vidc/inc/msm_vidc_driver.h    |  1 -
+ driver/vidc/inc/msm_vidc_inst.h      |  3 +-
+ driver/vidc/src/msm_vdec.c           | 68 +++++++++++++++++++++++++---
+ driver/vidc/src/msm_vidc.c           |  9 +---
+ driver/vidc/src/msm_vidc_driver.c    | 15 ------
+ driver/vidc/src/venus_hfi_response.c | 35 ++++++++++----
+ 7 files changed, 94 insertions(+), 39 deletions(-)
+
+diff --git a/driver/vidc/inc/msm_vdec.h b/driver/vidc/inc/msm_vdec.h
+index a074a9fb..d5e80539 100644
+--- a/driver/vidc/inc/msm_vdec.h
++++ b/driver/vidc/inc/msm_vdec.h
+@@ -36,6 +36,8 @@ int msm_vdec_input_port_settings_change(struct msm_vidc_inst *inst);
+ int msm_vdec_output_port_settings_change(struct msm_vidc_inst *inst);
+ int msm_vdec_stop_cmd(struct msm_vidc_inst *inst);
+ int msm_vdec_start_cmd(struct msm_vidc_inst *inst);
++int msm_vdec_complete_unsignalled_psc(struct msm_vidc_inst *inst);
++void msm_vdec_signal_unsignalled_psc(struct msm_vidc_inst *inst);
+ int msm_vdec_handle_release_buffer(struct msm_vidc_inst *inst,
+ 				   struct msm_vidc_buffer *buf);
+ int msm_vdec_set_num_comv(struct msm_vidc_inst *inst);
+diff --git a/driver/vidc/inc/msm_vidc_driver.h b/driver/vidc/inc/msm_vidc_driver.h
+index 4ccf569d..fb466c0a 100644
+--- a/driver/vidc/inc/msm_vidc_driver.h
++++ b/driver/vidc/inc/msm_vidc_driver.h
+@@ -680,7 +680,6 @@ int msm_vidc_process_stop_done(struct msm_vidc_inst *inst,
+ int msm_vidc_process_drain_done(struct msm_vidc_inst *inst);
+ int msm_vidc_process_drain_last_flag(struct msm_vidc_inst *inst);
+ int msm_vidc_process_psc_last_flag(struct msm_vidc_inst *inst);
+-void msm_vidc_send_drc_event(struct msm_vidc_inst *inst);
+ int msm_vidc_get_mbs_per_frame(struct msm_vidc_inst *inst);
+ int msm_vidc_set_core_id(struct msm_vidc_inst *inst);
+ u32 msm_vidc_get_max_bitrate(struct msm_vidc_inst *inst);
+diff --git a/driver/vidc/inc/msm_vidc_inst.h b/driver/vidc/inc/msm_vidc_inst.h
+index 834a45d0..95f6c707 100644
+--- a/driver/vidc/inc/msm_vidc_inst.h
++++ b/driver/vidc/inc/msm_vidc_inst.h
+@@ -73,7 +73,8 @@ struct msm_vidc_inst {
+ 	struct mutex                       ctx_q_lock;
+ 	struct mutex                       client_lock;
+ 	enum msm_vidc_state                state;
+-	bool                               drc_event_pending;
++	bool                               early_capture;
++	bool                               drc_unsignalled;
+ 	int                              (*event_handle)(struct msm_vidc_inst *inst,
+ 							 enum msm_vidc_event event,
+ 							 void *data);
+diff --git a/driver/vidc/src/msm_vdec.c b/driver/vidc/src/msm_vdec.c
+index 1d3535ad..15a60005 100644
+--- a/driver/vidc/src/msm_vdec.c
++++ b/driver/vidc/src/msm_vdec.c
+@@ -1551,10 +1551,62 @@ static int msm_vdec_read_input_subcr_params(struct msm_vidc_inst *inst)
+ 	return 0;
+ }
+ 
++/*
++ * A client may start CAPTURE before the first settings change, with the size
++ * from the container as FFmpeg does. That settings change pauses the output
++ * port and ends with a PSC_LAST buffer even if it changes nothing.
++ */
++static bool msm_vdec_first_psc_unchanged(struct msm_vidc_inst *inst,
++					 const struct v4l2_pix_format_mplane *old_fmt)
++{
++	const struct v4l2_pix_format_mplane *fmt = &inst->fmts[OUTPUT_PORT].fmt.pix_mp;
++
++	return is_state(inst, MSM_VIDC_STREAMING) &&
++	       inst->sub_state == (MSM_VIDC_DRC | MSM_VIDC_INPUT_PAUSE) &&
++	       fmt->pixelformat == old_fmt->pixelformat &&
++	       fmt->width == old_fmt->width && fmt->height == old_fmt->height &&
++	       fmt->plane_fmt[0].bytesperline == old_fmt->plane_fmt[0].bytesperline &&
++	       fmt->plane_fmt[0].sizeimage == old_fmt->plane_fmt[0].sizeimage &&
++	       inst->buffers.output.min_count <=
++			vb2_get_num_buffers(inst->bufq[OUTPUT_PORT].vb2q);
++}
++
++/* Complete an unsignalled settings change on its PSC_LAST */
++int msm_vdec_complete_unsignalled_psc(struct msm_vidc_inst *inst)
++{
++	int rc;
++
++	inst->drc_unsignalled = false;
++
++	rc = msm_vidc_state_change_psc_last_flag(inst);
++	if (rc)
++		return rc;
++
++	return msm_vdec_start_cmd(inst);
++}
++
++void msm_vdec_signal_unsignalled_psc(struct msm_vidc_inst *inst)
++{
++	struct v4l2_event event = {0};
++
++	inst->early_capture = false;
++	if (!inst->drc_unsignalled)
++		return;
++
++	inst->drc_unsignalled = false;
++	event.type = V4L2_EVENT_SOURCE_CHANGE;
++	event.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION;
++	v4l2_event_queue_fh(&inst->fh, &event);
++}
++
+ int msm_vdec_input_port_settings_change(struct msm_vidc_inst *inst)
+ {
+ 	u32 rc = 0;
+ 	struct v4l2_event event = {0};
++	struct v4l2_pix_format_mplane old_fmt = inst->fmts[OUTPUT_PORT].fmt.pix_mp;
++	bool early_capture = inst->early_capture;
++
++	inst->early_capture = false;
+ 
+ 	if (!inst->bufq[INPUT_PORT].vb2q->streaming) {
+ 		i_vpr_e(inst, "%s: input port not streaming\n",
+@@ -1566,13 +1618,10 @@ int msm_vdec_input_port_settings_change(struct msm_vidc_inst *inst)
+ 	if (rc)
+ 		return rc;
+ 
+-	/*
+-	 * During DRC a START sent on this event would race the LAST capture
+-	 * buffer: msm_vidc_send_drc_event runs once LAST is dequeued, the
+-	 * capture queue stops, or the last flag comes without a LAST buffer
+-	 */
+-	if (is_sub_state(inst, MSM_VIDC_DRC)) {
+-		inst->drc_event_pending = true;
++	if (early_capture && msm_vdec_first_psc_unchanged(inst, &old_fmt)) {
++		i_vpr_h(inst, "%s: unchanged first settings change, not signalled\n",
++			__func__);
++		inst->drc_unsignalled = true;
+ 		return 0;
+ 	}
+ 
+@@ -1905,6 +1954,11 @@ int msm_vdec_streamon_output(struct msm_vidc_inst *inst)
+ {
+ 	int rc = 0;
+ 
++	/* fw_min_count is only set by a settings change */
++	inst->early_capture = is_state(inst, MSM_VIDC_INPUT_STREAMING) &&
++		!inst->fw_min_count &&
++		!is_sub_state(inst, MSM_VIDC_FIRST_IPSC | MSM_VIDC_DRC | MSM_VIDC_DRAIN);
++
+ 	if (is_output_meta_enabled(inst) &&
+ 		!inst->bufq[OUTPUT_META_PORT].vb2q->streaming) {
+ 		i_vpr_e(inst,
+diff --git a/driver/vidc/src/msm_vidc.c b/driver/vidc/src/msm_vidc.c
+index e2de2fb0..0d047836 100644
+--- a/driver/vidc/src/msm_vidc.c
++++ b/driver/vidc/src/msm_vidc.c
+@@ -507,10 +507,6 @@ int msm_vidc_dqbuf(struct msm_vidc_inst *inst, void *data)
+ 		i_vpr_l(inst, "%s: failed with %d\n", __func__, rc);
+ 		goto exit;
+ 	}
+-	if (inst->drc_event_pending &&
+-	    b->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+-	    (b->flags & V4L2_BUF_FLAG_LAST))
+-		msm_vidc_send_drc_event(inst);
+ 
+ exit:
+ 	return rc;
+@@ -557,9 +553,8 @@ int msm_vidc_streamoff(struct msm_vidc_inst *inst, void *data)
+ 			__func__, type, rc);
+ 		goto exit;
+ 	}
+-	if (inst->drc_event_pending &&
+-	    type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+-		msm_vidc_send_drc_event(inst);
++	if (is_decode_session(inst))
++		msm_vdec_signal_unsignalled_psc(inst);
+ 
+ exit:
+ 	return rc;
+diff --git a/driver/vidc/src/msm_vidc_driver.c b/driver/vidc/src/msm_vidc_driver.c
+index 8dc4dd4e..761fcd8d 100644
+--- a/driver/vidc/src/msm_vidc_driver.c
++++ b/driver/vidc/src/msm_vidc_driver.c
+@@ -1585,7 +1585,6 @@ int msm_vidc_process_resume(struct msm_vidc_inst *inst)
+ 	if (is_sub_state(inst, MSM_VIDC_DRC) &&
+ 		is_sub_state(inst, MSM_VIDC_DRC_LAST_BUFFER)) {
+ 		clear_sub_state = MSM_VIDC_DRC | MSM_VIDC_DRC_LAST_BUFFER;
+-		inst->drc_event_pending = false;
+ 		/*
+ 		 * if drain sequence is not completed then do not resume here.
+ 		 * client will eventually complete drain sequence in which ports
+@@ -1857,26 +1856,12 @@ int msm_vidc_process_drain_last_flag(struct msm_vidc_inst *inst)
+ 		return 0;
+ 	}
+ 
+-	/* the LAST buffer flag is replaced by V4L2_EVENT_EOS */
+-	if (inst->drc_event_pending)
+-		msm_vidc_send_drc_event(inst);
+-
+ 	event.type = V4L2_EVENT_EOS;
+ 	v4l2_event_queue_fh(&inst->fh, &event);
+ 
+ 	return rc;
+ }
+ 
+-void msm_vidc_send_drc_event(struct msm_vidc_inst *inst)
+-{
+-	struct v4l2_event event = {0};
+-
+-	inst->drc_event_pending = false;
+-	event.type = V4L2_EVENT_SOURCE_CHANGE;
+-	event.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION;
+-	v4l2_event_queue_fh(&inst->fh, &event);
+-}
+-
+ int msm_vidc_process_psc_last_flag(struct msm_vidc_inst *inst)
+ {
+ 	int rc = 0;
+diff --git a/driver/vidc/src/venus_hfi_response.c b/driver/vidc/src/venus_hfi_response.c
+index f4f252c5..e5d29f3c 100644
+--- a/driver/vidc/src/venus_hfi_response.c
++++ b/driver/vidc/src/venus_hfi_response.c
+@@ -284,13 +284,12 @@ static int handle_session_last_flag_info(struct msm_vidc_inst *inst,
+ 	int rc = 0;
+ 
+ 	if (pkt->type == HFI_INFO_HFI_FLAG_PSC_LAST) {
+-		if (msm_vidc_allow_psc_last_flag(inst))
+-			rc = msm_vidc_process_psc_last_flag(inst);
+-		else
++		if (!msm_vidc_allow_psc_last_flag(inst))
+ 			rc = -EINVAL;
+-		/* no capture buffer carries LAST on this path */
+-		if (!rc && inst->drc_event_pending)
+-			msm_vidc_send_drc_event(inst);
++		else if (inst->drc_unsignalled)
++			rc = msm_vdec_complete_unsignalled_psc(inst);
++		else
++			rc = msm_vidc_process_psc_last_flag(inst);
+ 	} else if (pkt->type == HFI_INFO_HFI_FLAG_DRAIN_LAST) {
+ 		if (msm_vidc_allow_drain_last_flag(inst))
+ 			rc = msm_vidc_process_drain_last_flag(inst);
+@@ -1085,7 +1084,7 @@ static int handle_output_buffer(struct msm_vidc_inst *inst,
+ 	struct msm_vidc_buffers *buffers;
+ 	struct msm_vidc_buffer *buf;
+ 	struct msm_vidc_core *core;
+-	bool found, fatal = false;
++	bool found, fatal = false, unsignalled_psc_last = false;
+ 
+ 	core = inst->core;
+ 
+@@ -1101,11 +1100,19 @@ static int handle_output_buffer(struct msm_vidc_inst *inst,
+ 		if (buffer->flags & HFI_BUF_FW_FLAG_RELEASE_DONE)
+ 			return handle_release_output_buffer(inst, buffer);
+ 		/* handle psc last flag buffer */
+-		if (buffer->flags & HFI_BUF_FW_FLAG_PSC_LAST) {
++		if ((buffer->flags & HFI_BUF_FW_FLAG_PSC_LAST) &&
++		    inst->drc_unsignalled && msm_vidc_allow_psc_last_flag(inst)) {
++			rc = msm_vdec_complete_unsignalled_psc(inst);
++			if (rc)
++				msm_vidc_change_state(inst, MSM_VIDC_ERROR, __func__);
++			unsignalled_psc_last = true;
++		} else if (buffer->flags & HFI_BUF_FW_FLAG_PSC_LAST) {
+ 			rc = handle_psc_last_flag_buffer(inst, buffer);
+ 			if (rc)
+ 				msm_vidc_change_state(inst, MSM_VIDC_ERROR, __func__);
+ 		}
++		if (buffer->data_size)
++			inst->early_capture = false;
+ 		/* handle non-read only buffer */
+ 		if (!(buffer->flags & HFI_BUF_FW_FLAG_READONLY)) {
+ 			rc = handle_non_read_only_buffer(inst, buffer);
+@@ -1138,6 +1145,16 @@ static int handle_output_buffer(struct msm_vidc_inst *inst,
+ 		return 0;
+ 	}
+ 
++	/* the client never saw this change: hand its PSC_LAST buffer back */
++	if (unsignalled_psc_last) {
++		msm_vidc_update_stats(inst, buf, MSM_VIDC_DEBUGFS_EVENT_FBD);
++		buf->attr &= ~MSM_VIDC_ATTR_QUEUED;
++		rc = msm_vidc_buf_queue(inst, buf);
++		if (rc)
++			msm_vidc_change_state(inst, MSM_VIDC_ERROR, __func__);
++		return rc;
++	}
++
+ 	buf->data_offset = buffer->data_offset;
+ 	buf->data_size = buffer->data_size;
+ 	buf->timestamp = buffer->timestamp;
+@@ -1212,6 +1229,8 @@ static int handle_output_buffer(struct msm_vidc_inst *inst,
+ 
+ 	buf->flags = 0;
+ 	buf->flags = get_driver_buffer_flags(inst, buffer->flags);
++	if (unsignalled_psc_last)
++		buf->flags &= ~MSM_VIDC_BUF_FLAG_LAST;
+ 
+ 	msm_vidc_handle_output_fence(inst, buf);
+ 
+-- 
+2.53.0
+

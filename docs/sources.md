@@ -71,6 +71,11 @@ recipes of the pinned meta-qcom).
   not posted yet): without it a decode to NV21, which GStreamer picks
   behind videoconvert, gets no pictures because the firmware discards
   them.
+- iris-video-dlkm (Config 2): signal a decoder resolution change at once
+  (0011, ours, not posted yet; fixes meta-qcom 0005): without it
+  GStreamer stops at the first mid-stream resolution change, and a small
+  stream whose first settings change keeps its size ends in a fatal
+  firmware session error.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
