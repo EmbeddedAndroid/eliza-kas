@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Tue, 15 Dec 2026 06:16:33 +0000
+Subject: [PATCH] drm/msm/dpu: scale the 10-bit YUV to RGB CSC to full range
+
+The SSPP YUV to RGB matrices use the 8-bit range gains (Y 255/219 in
+S4.9, 0x254) also on the 10-bit CSC, whose pre-bias, clamps and
+output are 10-bit: limited range white (Y 940) comes out as 1020 in
+the 10-bit mixer while an XRGB8888 white plane reaches it as 1023.
+No YUV plane can then produce the mixer value of the RGB colour it
+encodes, and the layer mixer CRC of a YUV plane never matches the
+RGB reference: on Eliza IGT kms_pipe_crc_basic
+compare-crc-sanitycheck-nv12 fails on every pipe (0xfe369efc against
+0xfef7e4bf), and an XRGB2101010 scan finds the NV12 white at exactly
+1020. The 8-bit CSC is unaffected, which hid it on older DPUs.
+
+Scale the matrix by 1023/1020 for the 10-bit CSC, rounded to the
+register precision. NV12 white then lands on 1023 and the NV12 CRC
+sanity check passes on all four pipes.
+
+Upstream-Status: Pending
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c
+index ed50c63698d8..81481d886bb1 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c
+@@ -656,8 +656,16 @@ static const struct dpu_csc_cfg dpu_csc_yuv2rgb_levels[2][DRM_COLOR_RANGE_MAX] =
+ void dpu_csc_yuv2rgb(struct dpu_csc_cfg *cfg, enum drm_color_encoding encoding,
+ 		     enum drm_color_range range, bool csc10)
+ {
++	int i;
++
+ 	*cfg = dpu_csc_yuv2rgb_levels[csc10][range];
+ 	memcpy(cfg->csc_mv, dpu_csc_yuv2rgb_mv[encoding][range], sizeof(cfg->csc_mv));
++	if (!csc10)
++		return;
++	/* 10-bit output: scale to 1023 full scale, rounded to the S4.9 register */
++	for (i = 0; i < DPU_CSC_MATRIX_COEFF_SIZE; i++)
++		cfg->csc_mv[i] = DIV_ROUND_CLOSEST((s32)cfg->csc_mv[i] * 1023,
++						   1020 * 128) * 128;
+ }
+ 
+ const struct dpu_csc_cfg dpu_csc10_rgb2yuv_601l = {
+-- 
+2.53.0
+

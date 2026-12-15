@@ -56,6 +56,9 @@ recipes of the pinned meta-qcom).
 - linux-qcom-eliza: msm hdmi no longer resets the PHY in hpd_enable while
   the output is on (0016, ours, not posted yet): without it every s2idle
   resume with an HDMI monitor leaves the display without vblanks.
+- linux-qcom-eliza: dpu 10-bit YUV to RGB CSC scaled to full range (0017,
+  ours, not posted yet): without it YUV white reaches the 10-bit mixer as
+  1020 instead of 1023 and no YUV plane matches its RGB CRC.
 - gstreamer1.0-plugins-good: the v4l2 buffer pool no longer resurrects
   capture buffers while streamoff returns them (not posted yet; GStreamer
   issues #4200 and #5434): without it a flushing seek can deadlock on the
