@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Tue, 15 Dec 2026 17:20:30 +0000
+Subject: [PATCH] drm/msm/dpu: use 10-bit gains in the 10-bit YUV to RGB CSC
+
+The SSPP YUV to RGB matrices carry the 8-bit limited range gains (Y
+255/219, 0x254 in S4.9) also on the 10-bit CSC, whose pre-bias, clamps
+and output are 10-bit. Limited range white (Y 940) therefore leaves the
+CSC as (940 - 64) * 596 / 512 = 1020, while an XRGB8888 white plane
+reaches the 10-bit layer mixer bit-replicated as 1023, and the layer
+mixer CRC of a YUV plane never matches its RGB reference: on the Eliza
+EVK IGT kms_pipe_crc_basic compare-crc-sanitycheck-nv12 fails on every
+pipe. The 8-bit CSC is unaffected, which hid it on older DPUs.
+
+Use BT.601, BT.709 and BT.2020 matrices with the 10-bit limited range
+gains (Y 1023/876, chroma 1023/896), rounded to the S4.9 register
+precision, for the 10-bit CSC. The same formula with the 8-bit gains
+reproduces the existing tables exactly. Full range gains do not depend
+on the depth and stay as they are.
+
+This is the downstream form of the mainline patch, whose
+dpu_csc10_YUV2RGB_601L takes the same BT.601 values.
+
+Upstream-Status: Pending
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c | 27 ++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c
+index ed50c63698d8..9e3b994a6af1 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_util.c
+@@ -619,6 +619,26 @@ static const u32 dpu_csc_yuv2rgb_mv[DRM_COLOR_ENCODING_MAX][DRM_COLOR_RANGE_MAX]
+ 	},
+ };
+ 
++/* the same for the 10-bit CSC and limited range: Y 1023/876, C 1023/896 */
++static const u32 dpu_csc10_yuv2rgb_limited_mv[DRM_COLOR_ENCODING_MAX]
++					     [DPU_CSC_MATRIX_COEFF_SIZE] = {
++	[DRM_COLOR_YCBCR_BT601] = {
++		0x00012B00, 0x00000000, 0x00019A00,
++		0x00012B00, 0xFFFF9B80, 0xFFFF2F80,
++		0x00012B00, 0x00020600, 0x00000000,
++	},
++	[DRM_COLOR_YCBCR_BT709] = {
++		0x00012B00, 0x00000000, 0x0001CC80,
++		0x00012B00, 0xFFFFC900, 0xFFFF7700,
++		0x00012B00, 0x00021E80, 0x00000000,
++	},
++	[DRM_COLOR_YCBCR_BT2020] = {
++		0x00012B00, 0x00000000, 0x0001AF00,
++		0x00012B00, 0xFFFFD000, 0xFFFF5900,
++		0x00012B00, 0x00022600, 0x00000000,
++	},
++};
++
+ /* signed pre-bias and unsigned clamps of the 8-bit and the 10-bit CSC */
+ static const struct dpu_csc_cfg dpu_csc_yuv2rgb_levels[2][DRM_COLOR_RANGE_MAX] = {
+ 	{
+@@ -656,8 +676,13 @@ static const struct dpu_csc_cfg dpu_csc_yuv2rgb_levels[2][DRM_COLOR_RANGE_MAX] =
+ void dpu_csc_yuv2rgb(struct dpu_csc_cfg *cfg, enum drm_color_encoding encoding,
+ 		     enum drm_color_range range, bool csc10)
+ {
++	const u32 *mv = dpu_csc_yuv2rgb_mv[encoding][range];
++
++	if (csc10 && range == DRM_COLOR_YCBCR_LIMITED_RANGE)
++		mv = dpu_csc10_yuv2rgb_limited_mv[encoding];
++
+ 	*cfg = dpu_csc_yuv2rgb_levels[csc10][range];
+-	memcpy(cfg->csc_mv, dpu_csc_yuv2rgb_mv[encoding][range], sizeof(cfg->csc_mv));
++	memcpy(cfg->csc_mv, mv, sizeof(cfg->csc_mv));
+ }
+ 
+ const struct dpu_csc_cfg dpu_csc10_rgb2yuv_601l = {
+-- 
+2.53.0
+
