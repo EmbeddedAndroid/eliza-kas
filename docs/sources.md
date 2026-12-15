@@ -67,6 +67,10 @@ recipes of the pinned meta-qcom).
   their coded input caps (backport of 8902a45b, in 1.28.9): without it a
   decoder refuses a stream whose colorimetry it did not probe, such as
   the 2:4:5:4 the Eliza encoder writes for BT.601 input.
+- iris-video-dlkm (Config 2): no NV21 on the eliza decoder (0010, ours,
+  not posted yet): without it a decode to NV21, which GStreamer picks
+  behind videoconvert, gets no pictures because the firmware discards
+  them.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
