@@ -1,0 +1,84 @@
+From 4eff778b178ac1b07cd13f29cde359e7faab1c4a Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Wed, 16 Dec 2026 03:01:29 +0000
+Subject: [PATCH] v4l2: probe raw formats per coded format
+
+A stateful codec lists on its raw queue only the formats of the coded
+format currently set on the other queue (dev-decoder.rst, Querying
+Capabilities). The probe enumerates the raw queue once, in the driver's
+default coded state, so the templates miss formats that only other
+codecs offer: on the Eliza iris driver the H.264 default hides P010
+and Q10C from v4l2h265dec, v4l2vp9dec and v4l2av1dec, and a 10-bit
+decode to P010_10LE fails to link.
+
+For each compressed format, set it, probe the raw queue and merge the
+results into the template, then restore the saved format.
+
+Upstream-Status: Pending
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ sys/v4l2/gstv4l2.c | 44 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+
+diff --git a/sys/v4l2/gstv4l2.c b/sys/v4l2/gstv4l2.c
+index 3944a6a..324fb4f 100644
+--- a/sys/v4l2/gstv4l2.c
++++ b/sys/v4l2/gstv4l2.c
+@@ -62,6 +62,46 @@ GST_DEBUG_CATEGORY_EXTERN (v4l2_debug);
+ #define GST_CAT_DEFAULT v4l2_debug
+ 
+ #ifdef GST_V4L2_ENABLE_PROBE
++/* The raw formats of a stateful codec depend on the coded format set on the
++ * other queue, so probe them once per coded format and merge the results. */
++static GstCaps *
++gst_v4l2_probe_raw_caps_per_codec (const gchar * device, gint video_fd,
++    enum v4l2_buf_type coded_type, enum v4l2_buf_type raw_type,
++    GstCaps * caps)
++{
++  struct v4l2_format saved = {.type = coded_type };
++  gint n;
++
++  if (ioctl (video_fd, VIDIOC_G_FMT, &saved) < 0)
++    return caps;
++
++  for (n = 0;; n++) {
++    struct v4l2_fmtdesc fmtdesc = {.index = n,.type = coded_type };
++    struct v4l2_format fmt = saved;
++
++    if (ioctl (video_fd, VIDIOC_ENUM_FMT, &fmtdesc) < 0)
++      break;
++
++    if (!(fmtdesc.flags & V4L2_FMT_FLAG_COMPRESSED))
++      continue;
++
++    if (V4L2_TYPE_IS_MULTIPLANAR (coded_type))
++      fmt.fmt.pix_mp.pixelformat = fmtdesc.pixelformat;
++    else
++      fmt.fmt.pix.pixelformat = fmtdesc.pixelformat;
++
++    if (ioctl (video_fd, VIDIOC_S_FMT, &fmt) < 0)
++      continue;
++
++    caps = gst_caps_merge (caps,
++        gst_v4l2_object_probe_template_caps (device, video_fd, raw_type));
++  }
++
++  ioctl (video_fd, VIDIOC_S_FMT, &saved);
++
++  return caps;
++}
++
+ static gboolean
+ gst_v4l2_probe_and_register (GstPlugin * plugin)
+ {
+@@ -126,6 +166,10 @@ gst_v4l2_probe_and_register (GstPlugin * plugin)
+     /* get src supported format */
+     src_caps = gst_v4l2_object_probe_template_caps (it->device_path,
+         video_fd, capture_type);
++    src_caps = gst_v4l2_probe_raw_caps_per_codec (it->device_path,
++        video_fd, output_type, capture_type, src_caps);
++    sink_caps = gst_v4l2_probe_raw_caps_per_codec (it->device_path,
++        video_fd, capture_type, output_type, sink_caps);
+ 
+     /* Skip devices without any supported formats */
+     if (gst_caps_is_empty (sink_caps) || gst_caps_is_empty (src_caps)) {

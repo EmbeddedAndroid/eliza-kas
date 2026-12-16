@@ -67,6 +67,11 @@ recipes of the pinned meta-qcom).
   their coded input caps (backport of 8902a45b, in 1.28.9): without it a
   decoder refuses a stream whose colorimetry it did not probe, such as
   the 2:4:5:4 the Eliza encoder writes for BT.601 input.
+- gstreamer1.0-plugins-good: v4l2 codec templates list the raw formats
+  of every coded format (0003, ours, not posted yet): without it the
+  probe sees only the driver's default coded format, so on Config 2 the
+  HEVC, VP9 and AV1 decoders offer no P010 and a 10-bit decode to P010
+  fails to link.
 - iris-video-dlkm (Config 2): no NV21 on the eliza decoder (0010, ours,
   not posted yet): without it a decode to NV21, which GStreamer picks
   behind videoconvert, gets no pictures because the firmware discards
