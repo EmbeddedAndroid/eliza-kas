@@ -81,6 +81,10 @@ recipes of the pinned meta-qcom).
   GStreamer stops at the first mid-stream resolution change, and a small
   stream whose first settings change keeps its size ends in a fatal
   firmware session error.
+- iris-video-dlkm (Config 2): offer P010 for HEVC, VP9 and AV1 on the
+  eliza decoder and encoder (0012, ours, not posted yet): without it a
+  10-bit stream decodes only to the UBWC Q10C format and the HEVC
+  encoder refuses linear 10-bit input.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
