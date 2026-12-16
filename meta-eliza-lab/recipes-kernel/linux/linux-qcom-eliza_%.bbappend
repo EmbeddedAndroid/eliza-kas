@@ -11,7 +11,8 @@ SRC_URI += "file://eliza-lab-igt.cfg"
 # linux-media 2026-11-25
 # 0016 msm hdmi: no PHY reset under an enabled output (s2idle resume), ours,
 # not posted yet; 0017 dpu: 10-bit gains in the 10-bit YUV to RGB CSC, ours,
-# mainline form not posted yet
+# mainline form not posted yet; 0018 95 C passive CPU trips, meta-qcom
+# linux-qcom-eliza fixes/0006 (open firmware has no LMh throttling)
 SRC_URI += " \
     file://0001-media-iris-return-pre-queued-buffers-as-QUEUED-when-.patch \
     file://0002-media-iris-send-V4L2_EVENT_EOS-only-at-the-end-of-a-.patch \
@@ -30,4 +31,5 @@ SRC_URI += " \
     file://0015-media-iris-record-the-LAST-buffer-returned-with-an-e.patch \
     file://0016-drm-msm-hdmi-do-not-reset-the-PHY-under-an-enabled-o.patch \
     file://0017-drm-msm-dpu-use-10-bit-gains-in-the-10-bit-YUV-to-RG.patch \
+    file://0018-arm64-dts-qcom-eliza-throttle-the-CPUs-on-a-passive-.patch \
 "
