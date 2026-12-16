@@ -85,6 +85,9 @@ recipes of the pinned meta-qcom).
   eliza decoder and encoder (0012, ours, not posted yet): without it a
   10-bit stream decodes only to the UBWC Q10C format and the HEVC
   encoder refuses linear 10-bit input.
+- iris-video-dlkm (Config 2): return the queued buffers when stream on
+  fails (0013, ours, not posted yet): without it every session the core
+  refuses as overloaded trips the vb2_start_streaming WARN.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.

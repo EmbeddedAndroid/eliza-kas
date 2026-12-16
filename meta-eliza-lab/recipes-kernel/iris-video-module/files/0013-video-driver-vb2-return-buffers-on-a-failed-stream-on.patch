@@ -1,0 +1,57 @@
+From b8afcb8a12358665c72d8788e08f3766a4ddc401 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Wed, 16 Dec 2026 20:40:11 +0000
+Subject: [PATCH] video-driver: vb2: return buffers on a failed stream on
+
+When msm_vb2_start_streaming fails, for instance when
+msm_vidc_check_core_mbpf refuses a session that would overload the
+core, the buffers vb2 already handed to buf_queue are still owned by
+the driver. vb2_start_streaming then hits
+WARN_ON(atomic_read(&q->owned_by_drv_count)) and reclaims them itself.
+Opening one decoder more than the core can carry is enough to trigger
+the WARN.
+
+The videobuf2 contract is that start_streaming gives every buffer it
+was given back with VB2_BUF_STATE_QUEUED when it fails, as upstream
+iris_vb2_start_streaming does through iris_helper_buffers_done.
+
+Return the driver-owned buffers of the queue as QUEUED on the error
+path.
+
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ driver/vidc/src/msm_vidc_vb2.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/driver/vidc/src/msm_vidc_vb2.c b/driver/vidc/src/msm_vidc_vb2.c
+index db1685cc..891d6936 100644
+--- a/driver/vidc/src/msm_vidc_vb2.c
++++ b/driver/vidc/src/msm_vidc_vb2.c
+@@ -1013,6 +1013,15 @@ static int msm_vb2_queue_setup(struct vb2_queue *q,
+ 	return rc;
+ }
+ 
++static void msm_vb2_return_buffers(struct vb2_queue *q)
++{
++	struct vb2_buffer *vb;
++
++	list_for_each_entry(vb, &q->queued_list, queued_entry)
++		if (vb->state == VB2_BUF_STATE_ACTIVE)
++			vb2_buffer_done(vb, VB2_BUF_STATE_QUEUED);
++}
++
+ static int msm_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	int rc = 0;
+@@ -1036,6 +1045,8 @@ static int msm_vb2_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	}
+ 
+ exit:
++	if (rc)
++		msm_vb2_return_buffers(q);
+ 	return rc;
+ }
+ 
+-- 
+2.53.0
+
