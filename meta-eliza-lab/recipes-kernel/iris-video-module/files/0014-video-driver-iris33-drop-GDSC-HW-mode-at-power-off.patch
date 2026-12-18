@@ -1,0 +1,51 @@
+From bd535189a11ec05c8d14f15c6937b76e2490e9bd Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 14:35:43 +0000
+Subject: [PATCH] video-driver: iris33: drop GDSC HW mode at power off
+
+When the firmware has already power-collapsed the core,
+__power_off_iris33_hardware skips straight to disable_power and never
+calls gdsc_sw_ctrl, so the vcodec0 power domain is left in hardware
+control mode. genpd powers the domain off at system suspend and on
+again at resume in the mode it was left in, and gdsc_enable then
+waits for a GDSC that the collapsed core keeps off:
+
+  video_cc_mvs0_gdsc status stuck at 'off'
+  WARNING: drivers/clk/qcom/gdsc.c:192 at gdsc_toggle_logic
+
+on every suspend to idle during playback (pm_genpd_summary shows the
+domain in HW mode before and after). The path where the core is
+still on switches to SW mode first only because it needs register
+access, which hid it.
+
+Move the domain to SW control on the collapsed path too, as upstream
+iris_vpu33_power_off_hardware does on every path through
+iris_vpu_power_off_hw (iris_genpd_set_hwmode false).
+
+Upstream-Status: Pending
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ driver/variant/iris33/src/msm_vidc_iris33.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/driver/variant/iris33/src/msm_vidc_iris33.c b/driver/variant/iris33/src/msm_vidc_iris33.c
+index 7380255f..f8b628c7 100644
+--- a/driver/variant/iris33/src/msm_vidc_iris33.c
++++ b/driver/variant/iris33/src/msm_vidc_iris33.c
+@@ -364,6 +364,13 @@ static int __power_off_iris33_hardware(struct msm_vidc_core *core)
+ 		if (pwr_collapsed) {
+ 			d_vpr_h("%s: video hw power collapsed %s\n",
+ 				__func__, core->sub_state_name);
++			/*
++			 * genpd powers a domain on again in the mode it was
++			 * left in, and in HW mode the collapsed GDSC never
++			 * reports on (system resume)
++			 */
++			if (call_res_op(core, gdsc_sw_ctrl, core))
++				d_vpr_e("%s: vcodec gdsc stays in hw mode\n", __func__);
+ 			goto disable_power;
+ 		} else {
+ 			d_vpr_e("%s: video hw is power ON, try power collpase hw %s\n",
+-- 
+2.53.0
+

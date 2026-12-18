@@ -90,6 +90,10 @@ recipes of the pinned meta-qcom).
 - iris-video-dlkm (Config 2): return the queued buffers when stream on
   fails (0013, ours, not posted yet): without it every session the core
   refuses as overloaded trips the vb2_start_streaming WARN.
+- iris-video-dlkm (Config 2): leave the vcodec GDSC in SW mode when the
+  firmware already collapsed the core (0014, ours, not posted yet):
+  without it every suspend to idle during playback ends in
+  "video_cc_mvs0_gdsc status stuck at 'off'" at resume.
 - audioreach-kernel: drop the audio memory fd entries of a removed
   device (not posted yet): without it closing the packet device after an
   ADSP restart oopses in msm_audio_mem_free.
