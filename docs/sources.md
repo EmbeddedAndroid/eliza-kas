@@ -74,6 +74,10 @@ recipes of the pinned meta-qcom).
   probe sees only the driver's default coded format, so on Config 2 the
   HEVC, VP9 and AV1 decoders offer no P010 and a 10-bit decode to P010
   fails to link.
+- gstreamer1.0-plugins-good: v4l2 decoders do not queue an AV1
+  codec_data as the stream header (0004, ours, GStreamer issue #3051,
+  not posted yet): without it the av1C record from a Matroska file is
+  sent as frame 0, the decoder rejects it and the first picture is lost.
 - iris-video-dlkm (Config 2): no NV21 on the eliza decoder (0010, ours,
   not posted yet): without it a decode to NV21, which GStreamer picks
   behind videoconvert, gets no pictures because the firmware discards

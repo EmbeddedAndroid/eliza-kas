@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 18:30:00 +0000
+Subject: [PATCH] v4l2videodec: don't send the AV1 codec_data as a header
+
+For AV1 the codec_data is an av1C record from the container, which
+starts with its marker byte rather than an OBU header. It is queued as
+the header with frame number 0 and the first frame reuses that number;
+the decoder fails to parse the header and the capture buffer for frame
+0 comes back empty, so the first picture is lost. This hits
+matroskademux ! av1parse ! v4l2av1dec.
+
+Skip the codec_data for AV1 so the first frame is sent as the header,
+as for any input without codec_data. A keyframe carries its own
+Sequence Header OBU in both the Matroska and ISOBMFF AV1 mappings.
+
+Upstream-Status: Pending [https://gitlab.freedesktop.org/gstreamer/gstreamer/-/issues/3051]
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+---
+ sys/v4l2/gstv4l2videodec.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/sys/v4l2/gstv4l2videodec.c b/sys/v4l2/gstv4l2videodec.c
+--- a/sys/v4l2/gstv4l2videodec.c
++++ b/sys/v4l2/gstv4l2videodec.c
+@@ -987,6 +987,13 @@
+     GST_DEBUG_OBJECT (self, "Sending header");
+     codec_data = self->input_state->codec_data;
+ 
++    /* An AV1 codec_data is an av1C record, which starts with its marker
++     * byte rather than an OBU header; sent as frame 0 it costs the first
++     * picture */
++    if (codec_data && gst_structure_has_name (gst_caps_get_structure
++            (self->input_state->caps, 0), "video/x-av1"))
++      codec_data = NULL;
++
+     /* We are running in byte-stream mode, so we don't know the headers, but
+      * we need to send something, otherwise the decoder will refuse to
+      * initialize.
+-- 
+2.43.0
