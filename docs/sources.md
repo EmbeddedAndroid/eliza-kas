@@ -32,6 +32,8 @@ recipes of the pinned meta-qcom).
   working directory); the GPU suites run them under Weston.
 - vulkan-sascha-samples: Sascha Willems' Vulkan examples (Wayland), with
   their shaders and Vulkan-Assets, binaries in /usr/libexec.
+- vulkan-tools: with vkcube (oe-core builds it without), for the
+  graphics plan's VKCube rows on Wayland and on Xwayland.
 - linux-qcom-eliza: the iris decoder state and teardown fixes posted to
   linux-media on 2026-12-08 (0001-0007): buffers returned to vb2 when
   STREAMON fails, and a seek (OUTPUT restart) that aborts a pending
